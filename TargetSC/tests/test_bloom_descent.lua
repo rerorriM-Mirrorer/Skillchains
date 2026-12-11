@@ -1,6 +1,10 @@
 -- Test11: actual Killala defaults, layered bloom, signed descent shaping.
 package.path='./TargetSC/?.lua;'..package.path
+require('tests.pin_classic') -- Test7.29: Test7.28 defaults
 local R=require('resonance')
+-- Test7.26: pin the earlier MB glyph ending (converge/ground glyph) and Umbra
+-- vanish; the new ring glyph, glyph meet and Umbra shimmer: test_mb_ending_726.lua.
+R.defaults.mb_ending_glyph='converge';R.defaults.glyph_meet=false;R.defaults.umbra_glyph_shimmer=false
 local M=require('resonance_motion')
 local B=require('resonance_burst')
 local C=require('resonance_controls')
@@ -18,7 +22,8 @@ for k,v in pairs(expected)do assert(R.defaults[k]==v,'snapshot default '..k)end
 local s={id=71,revision=2,created=100,sc_open=103,sc_close=108,mb_close=110,
  step=2,level=2,properties={'Fusion'},elements=R.elements('Fusion')}
 local function model()local m=R.new();m.states[71]=copy(s);return m end
-local o=copy(R.defaults);o.mb_expand=.4;o.mb_rise=.2;o.mb_intro=0;o.mb_ending_style='off'
+-- Test3: pin the exact Test11 Killala look (killala preset overrides).
+local o=copy(R.defaults);for k,v in pairs(R.killala)do o[k]=v end;o.mb_expand=.4;o.mb_rise=.2;o.mb_intro=0;o.mb_ending_style='off'
 local hit=model();hit.bursts[71]={{at=104,color=R.element_color('Fire')}}
 local plain=model()
 for _,t in ipairs({104,104.3,104.6,105.1,105.6,106.1,106.6,106.61,107})do

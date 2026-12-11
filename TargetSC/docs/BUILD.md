@@ -1,3 +1,94 @@
+# Building and verifying TargetSC 0.16.0 / unified Test7.28
+
+Native API 0.16.0: `native.ghost(k)` (0..1) stamps every ring, arc, disc and
+3D glyph added after it (like `native.shift`). After the normal draw, the
+stamped pieces' vertices are drawn a second time with `D3DRS_ZFUNC
+D3DCMP_GREATER` (only where something is in front of them) at alpha x k
+(`targetsc::ghost_color`); the state block restores ZFUNC. Ghost copy buffer =
+`kMaxVertices`. Lua stamps pieces below the frame's `ghost_ceiling` (MB ring
+height; Radiance/Umbra + `ghost_level4_lift`), never the MB ring itself.
+Built 2026-11-23 with Ubuntu's `g++-mingw-w64-i686` 13.2.0 (13-win32), BUILD
+command below, `strip --strip-unneeded`; sha256
+`138b42d602fa5c9b3c4d0626724069735b449fcdfe93701bdf42e61a6637cf27`; PE32, sole
+`luaopen__TargetSC` export, KERNEL32.dll + msvcrt.dll imports (Verified with
+objdump). Close every client before replacing the DLL.
+
+Merge note: the unpushed Wards branch (`development/wards-protect-shell`,
+patches on `26438f2`) carries native 0.15.1 (arc arg 14 camera) in the same
+`TargetSC/src`. Its changes touch `lua_arc`/camera helpers, not the draw pass;
+when both land, rebuild once and give the combined DLL one version that both
+TargetSC.lua and Wards.lua accept.
+
+# Building and verifying TargetSC 0.15.0 / unified Test7.25
+
+Native API 0.15.0: `native.disc` takes optional args 19-23, a glyph shimmer:
+world angle (radians; outside +-1e6 = none), half-width (radians, 0..pi), far
+alpha multiplier (0..1), gain (0..1), count (1..4). A shimmered disc draws its
+rim as 64 strokes and each glyph line as `kShimmerPieces` (8) strokes; every
+stroke end takes `targetsc::shimmer_color(outline, shimmer_weight(angle))`
+(cosine bell; far side alpha x far; the patch toward white and opaque by
+gain). At most `kMaxShimmerDiscs` (4) discs per frame shimmer, later ones draw
+plain. Args 17/18 must be sent (Lua: clip or 1e9, sliced 0/1). Bounded storage
+47,760 vertices (`static_assert`). Note: `far` is a Windows macro, so the C++
+parameter is `rest`. Build command unchanged (below); built 2026-11-23 with
+Ubuntu's `g++-mingw-w64-i686` 13.2.0 (13-win32), sha256
+`8296e3ce24bbb972d181b69b7026901f56f04febf9af3aa55b083349f6d3ce23`; PE32, sole
+`luaopen__TargetSC` export, KERNEL32.dll + msvcrt.dll imports (Verified with
+objdump). Close every client before replacing the DLL.
+
+# Building and verifying TargetSC 0.14.0 / unified Test7.24
+
+Native API 0.14.0: `native.disc` takes an optional 18th argument, sliced
+center (1 = on). With a gradient (blend 1) fill, each of the 64 fan slices'
+center corner takes that slice's own gradient color (`targetsc::sliced_center`
+= `gradient_at` at the slice middle) instead of one shared averaged center, so
+a clear sector stays clear to the center and lit sectors fade center -> rim
+with `inner`/`outer`. Pass arg 17 outside +-1e6 (Lua sends 1e9) for no clip.
+Everything else unchanged. Build command unchanged (below); built 2026-11-23
+with Ubuntu's `g++-mingw-w64-i686` 13.2.0 (13-win32), sha256
+`9f86cfb8fe4ecffc570060536b349a4a414d2e27f021cc9ee2fc25073fca0eb9`; PE32, sole
+`luaopen__TargetSC` export, KERNEL32.dll + msvcrt.dll imports (Verified with
+objdump). Close every client before replacing the DLL.
+
+# Building and verifying TargetSC 0.13.0 / unified Test7.20
+
+Native API 0.13.0: the property glyph is 20 lines (the 4 short cap lines that
+ran along the circle at the cross-arm ends are removed; 3D glyph stagger keys
+unchanged via `kGlyph3KeyDistance`). `native.disc` takes an optional 17th
+argument, a clip angle in radians (east 0, north pi/2): only the glyph lines and
+the rim on that side of the disc center are drawn (SC kill halves). Bounded
+storage 43,920 vertices (`static_assert`). Build command unchanged (below);
+built 2026-11-22 with Ubuntu's `g++-mingw-w64-i686` 13.2.0 (13-win32), sha256
+`b3ceb95b6a905dbda1a33f3148a29decf4a6267ad176a059ad41076c1235d2f9`. Not byte-identical to builds from the earlier host (different
+GCC packaging); PE32, sole `luaopen__TargetSC` export, KERNEL32.dll + msvcrt.dll
+imports (Verified with objdump). Close every client before replacing the DLL.
+
+# Building and verifying TargetSC 0.12.0 / unified Test6.1
+
+Native API 0.12.0 adds `native.shift(east,north)` (a sideways offset stamped
+on every ring/arc/disc/glyph added after it in the frame; `begin` resets it)
+and `native.line(x1,y1,z1,x2,y2,z2,color,pixels)` (up to 8 straight lines,
+target-relative, z up). Bounded storage 44,400 vertices; earlier calls
+unchanged. Build command unchanged (below).
+
+# Building and verifying TargetSC 0.11.0 / unified Test5.7
+
+Native API 0.11.0 adds `native.glyph(radius,height,rotation,color,tilt,stand,
+lift,sink,pull,stagger,order,clip,circle)`: up to 4 property glyphs per frame
+drawn in 3D (geometry in `PropertyGeometry.h` glyph3_*). Bounded storage
+44,352 vertices; one draw call; all earlier calls unchanged. Build command
+unchanged (below).
+
+# Building and verifying TargetSC 0.10.0 / unified Test4.9
+
+Native API 0.10.0: `native.disc` takes optional args 15 (middle radial stop:
+alpha multiplier 0–1, or −1 for none) and 16 (its position, .05–.95 of the
+radius). Its RGB is the straight blend of the unscaled center (hub or average)
+and rim colors there; with it the fill is a center fan plus a middle→rim
+annulus. Disc limit 16 (was 8); bounded storage 42,240 vertices, one draw
+call; SceneHook ABI unchanged. Omitted args draw exactly as 0.9.0. Build
+command unchanged (below).
+
 # Building and verifying TargetSC 0.5.0 / Test5
 
 Native API 0.5.0 interprets the optional eleventh `ring` argument as the size of

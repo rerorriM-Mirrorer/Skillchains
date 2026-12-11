@@ -1,8 +1,10 @@
-name: TargetSC unified Test2 AoE and helper-only HUD
+name: TargetSC unified Test3 glyph rise, gradient discs, smooth HUD
 on:
   push:
     branches:
       - development/targetsc-unified-aoe-helper-test2
+      - development/targetsc-mb-rise-gradient
+      - master
   workflow_dispatch:
 permissions:
   contents: read
@@ -54,6 +56,80 @@ jobs:
           lua5.1 TargetSC/tests/test_local_bus.lua
           lua5.1 TargetSC/tests/test_integrated_loader.lua
           lua5.1 TargetSC/tests/test_helper_only.lua
+          lua5.1 TargetSC/tests/test_glyph_rise.lua
+          lua5.1 TargetSC/tests/test_hud_cadence.lua
+          lua5.1 TargetSC/tests/test_ring_blend.lua
+          lua5.1 TargetSC/tests/test_ring_spin.lua
+          lua5.1 TargetSC/tests/test_mb_glow.lua
+          lua5.1 TargetSC/tests/test_awakening_fade.lua
+          lua5.1 TargetSC/tests/test_opener_discs.lua
+          lua5.1 TargetSC/tests/test_awakening_until.lua
+          lua5.1 TargetSC/tests/test_awakening_links.lua
+          lua5.1 TargetSC/tests/test_opener_fade.lua
+          lua5.1 TargetSC/tests/test_opener_sections.lua
+          lua5.1 TargetSC/tests/test_opener_spin.lua
+          lua5.1 TargetSC/tests/test_opener_outline.lua
+          lua5.1 TargetSC/tests/test_link_discs.lua
+          lua5.1 TargetSC/tests/test_lightdark_rings.lua
+          lua5.1 TargetSC/tests/test_light_white.lua
+          lua5.1 TargetSC/tests/test_light_opening.lua
+          lua5.1 TargetSC/tests/test_glyph_fade.lua
+          lua5.1 TargetSC/tests/test_mb_glyph_opacity.lua
+          lua5.1 TargetSC/tests/test_mb_converge.lua
+          lua5.1 TargetSC/tests/test_burst_bloom.lua
+          lua5.1 TargetSC/tests/test_native_bloom.lua
+          lua5.1 TargetSC/tests/test_native_bloom.lua 0.9.0
+          lua5.1 TargetSC/tests/test_handoff.lua
+          lua5.1 TargetSC/tests/test_radiance_level4.lua
+          lua5.1 TargetSC/tests/test_level4_looks.lua
+          lua5.1 TargetSC/tests/test_level4_more.lua
+          lua5.1 TargetSC/tests/test_radiance_stack.lua
+          lua5.1 TargetSC/tests/test_umbra_glyph.lua
+          lua5.1 TargetSC/tests/test_umbra_endings.lua
+          lua5.1 TargetSC/tests/test_umbra_collapse.lua
+          lua5.1 TargetSC/tests/test_level4_sky.lua
+          lua5.1 TargetSC/tests/test_radiance_glyph.lua
+          lua5.1 TargetSC/tests/test_umbra_under_haze.lua
+          lua5.1 TargetSC/tests/test_level4_71.lua
+          lua5.1 TargetSC/tests/test_umbra_72.lua
+          lua5.1 TargetSC/tests/test_umbra_vanish.lua
+          lua5.1 TargetSC/tests/test_level3_spread.lua
+          lua5.1 TargetSC/tests/test_level2_spread.lua
+          lua5.1 TargetSC/tests/test_level4_collapse.lua
+          lua5.1 TargetSC/tests/test_level4_geometry.lua
+          lua5.1 TargetSC/tests/test_mb_level4_flicker.lua
+          lua5.1 TargetSC/tests/test_bare_setting.lua
+          lua5.1 TargetSC/tests/test_level4_mb_own.lua
+          lua5.1 TargetSC/tests/test_umbra_712.lua
+          lua5.1 TargetSC/tests/test_earth_713.lua
+          lua5.1 TargetSC/tests/test_converge_714.lua
+          lua5.1 TargetSC/tests/test_awakening_715.lua
+          lua5.1 TargetSC/tests/test_dark_716.lua
+          lua5.1 TargetSC/tests/test_dark_717.lua
+          lua5.1 TargetSC/tests/test_mb_718.lua
+          lua5.1 TargetSC/tests/test_until_7181.lua
+          lua5.1 TargetSC/tests/test_mb_719.lua
+          lua5.1 TargetSC/tests/test_kill_720.lua
+          lua5.1 TargetSC/tests/test_lit_721.lua
+          lua5.1 TargetSC/tests/test_awakening_ending_722.lua
+          lua5.1 TargetSC/tests/test_darkness_723.lua
+          lua5.1 TargetSC/tests/test_lit2_724.lua
+          lua5.1 TargetSC/tests/test_shimmer_725.lua
+          lua5.1 TargetSC/tests/test_mb_ending_726.lua
+          lua5.1 TargetSC/tests/test_ghost_728.lua
+          lua5.1 TargetSC/tests/test_defaults_729.lua
+          lua5.1 TargetSC/tests/test_native_ghost.lua 0.16.0
+          lua5.1 TargetSC/tests/test_native_ghost.lua 0.15.0
+          lua5.1 TargetSC/tests/test_native_sliced.lua 0.15.0
+          lua5.1 TargetSC/tests/test_native_sliced.lua 0.14.0
+          lua5.1 TargetSC/tests/test_native_sliced.lua 0.13.0
+          lua5.1 TargetSC/tests/test_radiance_glow.lua
+          lua5.1 TargetSC/tests/test_kill.lua
+          lua5.1 TargetSC/tests/test_native_kill.lua
+          lua5.1 TargetSC/tests/test_native_kill.lua 0.13.0
+          lua5.1 TargetSC/tests/test_native_kill.lua 0.11.0
+          lua5.1 TargetSC/tests/test_native_glyph.lua
+          lua5.1 TargetSC/tests/test_native_glyph.lua 0.10.0
           lua5.1 TargetSC/tests/test_addon.lua
           lua5.1 TargetSC/tests/test_missing.lua
           lua5.1 TargetSC/tests/test_missing.lua mismatch
@@ -64,7 +140,7 @@ jobs:
       - name: Publish complete unified test package
         uses: actions/upload-artifact@v4
         with:
-          name: TargetSC-Unified-0.12.1-Test2
-          path: dist/TargetSC-Unified-0.12.1-Test2.zip
+          name: TargetSC-Unified-0.18.4-Test6.6.2
+          path: dist/TargetSC-Unified-0.18.4-Test6.6.2.zip
           if-no-files-found: error
           retention-days: 30

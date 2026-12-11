@@ -59,8 +59,8 @@ struct DrawVertex {
     DWORD color;
 };
 
-constexpr int kMaxRings=32;
-constexpr int kMaxDiscs=8;
+constexpr int kMaxRings=64; // 0.9.0: stacked opener section arcs
+constexpr int kMaxDiscs=16; // 0.10.0: MB burst blooms and their glyph copies
 constexpr int ring_slices_=64;
 constexpr DWORD kMaxIndex=0x900;
 constexpr std::uintptr_t kDisplayHeading=0x048;
@@ -72,11 +72,39 @@ constexpr std::uintptr_t kEntityTargetType=0x0EE;
 constexpr unsigned char kTargetTypeObject=3;
 int g_object_mode=0;
 struct Ring {float radius=0, offset=0, width=0; DWORD color=0; float pixels=0;
-    int sectors=1;DWORD color2=0,color3=0,color4=0;float rotation=0,gap=0;};
+    int sectors=1;DWORD color2=0,color3=0,color4=0;float rotation=0,gap=0;int blend=0;
+    float fade=0,fade_length=1,fade_curve=1;int fade_direction=1;
+    int arc=0;float arc_start=0,arc_span=0;DWORD tail=0;
+    float dx=0,dy=0; // 0.12.0 sideways shift (east, north) from native.shift
+    float ghost=0;}; // 0.16.0: hidden-part opacity from native.ghost (0 = none)
 struct Disc {float radius=0,offset=0,rotation=0;DWORD color=0;int glyph=0;
-    DWORD outline=0;int sectors=1;DWORD color2=0,color3=0,color4=0;};
-struct Frame {DWORD index=0, id=0, tick=0;int count=0,disc_count=0;
-    Ring rings[kMaxRings]{};Disc discs[kMaxDiscs]{};};
+    DWORD outline=0;int sectors=1;DWORD color2=0,color3=0,color4=0;int blend=0;float inner=1.f,outer=1.f;
+    int has_hub=0;DWORD hub=0;
+    // 0.10.0: optional middle radial stop (alpha multiplier, radius fraction).
+    int has_mid=0;float mid=1.f,mid_pos=.5f;
+    float dx=0,dy=0; // 0.12.0 sideways shift
+    // 0.13.0: optional half-plane clip of the glyph lines and rim (SC kill
+    // halves): keep points p with p.x*clip_x+p.y*clip_y >= 0 (east/north).
+    int has_clip=0;float clip_x=0,clip_y=0;
+    // 0.14.0: sliced center (arg 18): each gradient fan slice's center corner
+    // takes that slice's own color instead of one shared averaged center.
+    int sliced=0;
+    // 0.15.0: glyph shimmer (args 19-23): a bright patch at world angle
+    // shimmer_angle on the glyph lines and rim; the far side alpha x far.
+    int has_shimmer=0;float shimmer_angle=0,shimmer_width=0,shimmer_far=1,shimmer_gain=0;int shimmer_count=1;
+    float ghost=0;}; // 0.16.0
+// 0.11.0: a 3D glyph (24 property-glyph segments, optional circle) for the
+// Umbra endings; geometry in PropertyGeometry.h (glyph3_*).
+constexpr int kMaxGlyphs3=4;
+struct Glyph3 {float radius=0,offset=0,rotation=0;DWORD color=0;targetsc::Glyph3Params params{};int clip=0,circle=0;
+    float dx=0,dy=0;float ghost=0;}; // 0.16.0
+// 0.12.0: straight lines (kill seams), target-relative world units, z up.
+constexpr int kMaxLines=8;
+struct Line {float x1=0,y1=0,z1=0,x2=0,y2=0,z2=0;DWORD color=0;float pixels=1;};
+struct Frame {DWORD index=0, id=0, tick=0;int count=0,disc_count=0,glyph_count=0,line_count=0,shimmer_count=0;
+    float shift_e=0,shift_n=0; // current native.shift, stamped on each piece added after it
+    float ghost_now=0; // 0.16.0 current native.ghost, stamped on each ring/arc/disc/glyph added after it
+    Ring rings[kMaxRings]{};Disc discs[kMaxDiscs]{};Glyph3 glyphs[kMaxGlyphs3]{};Line lines[kMaxLines]{};};
 SRWLOCK g_frame_lock=SRWLOCK_INIT;
 Frame g_pending{}, g_frame{};
 volatile LONG g_frames=0, g_draws=0, g_tracking_failures=0, g_state_failures=0;
@@ -701,16 +729,66 @@ bool project(Position const& p,D3DVIEWPORT8 const& v, DrawVertex& out,DWORD colo
     return true;
 }
 // Bounded storage reused by the render thread: no per-frame allocations.
+// 0.10.0: a disc fill may be a center fan plus a middle-to-rim annulus
+// (3+6 vertices per slice) when it carries a middle radial stop.
+constexpr int kMaxShimmerDiscs=4; // 0.15.0: discs per frame drawn with a glyph shimmer
 constexpr int kMaxVertices=(kMaxRings+kMaxDiscs)*ring_slices_*6+
-    kMaxDiscs*(ring_slices_*3+targetsc::kGlyphLines*6);
-static_assert(kMaxVertices==18048,"Review bounded storage when glyph complexity changes");
+    kMaxDiscs*(ring_slices_*9+targetsc::kGlyphLines*6)+
+    kMaxShimmerDiscs*targetsc::kGlyphLines*targetsc::kShimmerPieces*6+ // 0.15.0 subdivided lines
+    kMaxGlyphs3*(targetsc::kGlyphLines+ring_slices_)*6+ // 0.11.0 3D glyph lines + circle
+    kMaxLines*6; // 0.12.0 seam lines
+// 0.13.0: 20 glyph lines (cap lines removed); a clipped disc rim draws at most
+// ring_slices_ strokes, inside its ring_slices_*6 allowance above.
+static_assert(kMaxVertices==47760,"Review bounded storage when glyph complexity changes");
 DrawVertex g_vertices[kMaxVertices]{};
 unsigned g_vertex_count=0;
+// 0.16.0 ghost pass: vertex ranges of ghosted pieces, and their copies.
+struct GhostRange {unsigned start=0,end=0;float k=0;};
+constexpr int kMaxGhostRanges=kMaxRings+kMaxDiscs+kMaxGlyphs3;
+GhostRange g_ghost_ranges[kMaxGhostRanges]{};int g_ghost_range_count=0;
+DrawVertex g_ghost_vertices[kMaxVertices]{};
 void triangle(DrawVertex a,DrawVertex b,DrawVertex c) {
     if(g_vertex_count+3>kMaxVertices)return;
     g_vertices[g_vertex_count++]=a;g_vertices[g_vertex_count++]=b;g_vertices[g_vertex_count++]=c;
 }
+// 0.9.0 section arc: one open arc from arc_start over arc_span (radians),
+// lead->tail color and alpha along it, same projection/width as rings.
+void emit_arc(Position const& base,Ring const& ring,D3DVIEWPORT8 const& viewport) {
+    constexpr int P=ring_slices_/2+1;
+    DrawVertex points[P]{};bool valid[P]{};float widths[P]{};
+    for(int i=0;i<P;++i) {
+        const float angle=ring.arc_start+ring.arc_span*static_cast<float>(i)/(P-1)+ring.rotation;
+        const float x=std::cos(angle),y=std::sin(angle);
+        Position p{base.east+ring.radius*x,base.north+ring.radius*y,base.height-ring.offset};
+        valid[i]=project(p,viewport,points[i],ring.color);
+        DrawVertex inner{},outer{};
+        Position a{base.east+(ring.radius-ring.width*.5f)*x,base.north+(ring.radius-ring.width*.5f)*y,p.height};
+        Position b{base.east+(ring.radius+ring.width*.5f)*x,base.north+(ring.radius+ring.width*.5f)*y,p.height};
+        const float natural=(project(a,viewport,inner,ring.color)&&project(b,viewport,outer,ring.color))
+            ? std::hypot(outer.x-inner.x,outer.y-inner.y):0.f;
+        widths[i]=targetsc::visible_width(natural,ring.pixels);
+    }
+    DrawVertex inside[P]{},outside[P]{};
+    for(int i=0;i<P;++i) {
+        if(!valid[i])continue;
+        const int prev=i==0?i:i-1,next=i==P-1?i:i+1;
+        auto const& p=points[i];
+        auto const& a=valid[prev]?points[prev]:p;
+        auto const& b=valid[next]?points[next]:p;
+        const auto d=targetsc::stroke_offset({a.x,a.y},{p.x,p.y},{b.x,b.y},widths[i]*.5f);
+        inside[i]=p;outside[i]=p;inside[i].x-=d.x;inside[i].y-=d.y;
+        outside[i].x+=d.x;outside[i].y+=d.y;
+    }
+    for(int i=0;i<P-1;++i) {
+        if(!valid[i]||!valid[i+1])continue;
+        auto a=inside[i],b=outside[i],c=inside[i+1],d=outside[i+1];
+        a.color=b.color=targetsc::arc_color(ring.color,ring.tail,i,P,ring.fade,ring.fade_length,ring.fade_curve,ring.fade_direction);
+        c.color=d.color=targetsc::arc_color(ring.color,ring.tail,i+1,P,ring.fade,ring.fade_length,ring.fade_curve,ring.fade_direction);
+        triangle(a,b,c);triangle(c,b,d);
+    }
+}
 void emit_ring(Position const& base,Ring const& ring,D3DVIEWPORT8 const& viewport) {
+    if(ring.arc){emit_arc(base,ring,viewport);return;}
     const bool open=ring.gap>0;
     const int point_count=ring_slices_+(open?2:0);
     DrawVertex points[ring_slices_+2]{};bool valid[ring_slices_+2]{};
@@ -755,6 +833,22 @@ void emit_ring(Position const& base,Ring const& ring,D3DVIEWPORT8 const& viewpor
         // the color at a sector boundary, avoiding interpolation or any gap.
         auto a=inside[start],b=outside[start],c=inside[n],d=outside[n];
         a.color=b.color=c.color=d.color=color;
+        if(open && ring.fade>0.f) {
+            // 0.8.0: alpha fades along each open arc from its bright end.
+            const int per_arc=ring_slices_/2+1;
+            const float ka=targetsc::arc_fade(start%per_arc,per_arc,ring.fade,ring.fade_length,ring.fade_curve,ring.fade_direction);
+            const float kn=targetsc::arc_fade(n%per_arc,per_arc,ring.fade,ring.fade_length,ring.fade_curve,ring.fade_direction);
+            a.color=b.color=targetsc::scale_alpha(color,ka);
+            c.color=d.color=targetsc::scale_alpha(color,kn);
+        }
+        if(ring.blend && ring.sectors>1 && !open) {
+            // 0.6.0 gradient: each vertex takes the blended color at its own
+            // angle, so the closed ring shades smoothly through its colors in
+            // the SAME order (and direction) as the split sectors it replaces.
+            const std::uint32_t packed[]={palette[0],palette[1],palette[2],palette[3]};
+            a.color=b.color=targetsc::gradient_at(packed,ring.sectors,static_cast<float>(i),ring_slices_);
+            c.color=d.color=targetsc::gradient_at(packed,ring.sectors,static_cast<float>(i+1),ring_slices_);
+        }
         triangle(a,b,c);triangle(c,b,d);
     }
 }
@@ -770,17 +864,102 @@ void emit_disc(Position const& base,Disc const& disc,D3DVIEWPORT8 const& viewpor
             center.north+disc.radius*(ring_sin_[i]*cr+ring_cos_[i]*sr),center.height};
         valid[i]=project(p,viewport,edge[i],disc.color);
     }
-    if(disc.glyph!=2 && (disc.color>>24))for(int i=0;i<ring_slices_;++i) {
+    const DWORD palette[]={disc.color,disc.color2,disc.color3,disc.color4};
+    // 0.10.0 middle stop: a second ring of projected points at mid_pos.
+    DrawVertex middle[ring_slices_]{};bool middle_ok[ring_slices_]{};
+    const bool staged=disc.has_mid && disc.glyph!=2 && (disc.color>>24);
+    if(staged)for(int i=0;i<ring_slices_;++i) {
+        const float r=disc.radius*disc.mid_pos;
+        Position p{center.east+r*(ring_cos_[i]*cr-ring_sin_[i]*sr),
+            center.north+r*(ring_sin_[i]*cr+ring_cos_[i]*sr),center.height};
+        middle_ok[i]=project(p,viewport,middle[i],disc.color);
+    }
+    // One fill slice: hub->rim triangle, or hub->middle plus middle->rim
+    // quad when staged. Colors here are already alpha-scaled.
+    auto slice=[&](int i,int n,DWORD hub_color,DWORD rim_i,DWORD rim_n,DWORD mid_i,DWORD mid_n) {
+        if(!valid[i]||!valid[n])return;
+        if(!staged){auto a=hub,b=edge[i],c=edge[n];a.color=hub_color;b.color=rim_i;c.color=rim_n;triangle(a,b,c);return;}
+        if(!middle_ok[i]||!middle_ok[n])return;
+        auto a=hub,b=middle[i],c=middle[n];a.color=hub_color;b.color=mid_i;c.color=mid_n;triangle(a,b,c);
+        auto d=middle[i],e=edge[i],f=middle[n],g=edge[n];
+        d.color=mid_i;e.color=rim_i;f.color=mid_n;g.color=rim_n;triangle(d,e,f);triangle(f,e,g);
+    };
+    if(disc.glyph!=2 && (disc.color>>24) && disc.blend && disc.sectors>1) {
+        // 0.6.0 gradient: each rim vertex blends the neighbouring sector
+        // colors; the hub carries their average. D3D's Gouraud shading then
+        // interpolates smoothly across every fan triangle (no texture).
+        const std::uint32_t packed[]={palette[0],palette[1],palette[2],palette[3]};
+        DWORD rim[ring_slices_]{};
+        for(int i=0;i<ring_slices_;++i)rim[i]=targetsc::gradient_at(packed,disc.sectors,static_cast<float>(i),ring_slices_);
+        // 0.7.0 radial: inner/outer scale hub and rim alpha independently.
+        const DWORD raw_center=disc.has_hub?static_cast<std::uint32_t>(disc.hub)
+            :targetsc::average_color(packed,disc.sectors);
+        const DWORD center=targetsc::scale_alpha(raw_center,disc.inner);
+        DWORD mid[ring_slices_]{};
+        for(int i=0;i<ring_slices_;++i)mid[i]=targetsc::radial_mid(raw_center,rim[i],disc.mid_pos,disc.mid);
+        DWORD raw_rim[ring_slices_]{};
+        for(int i=0;i<ring_slices_;++i)raw_rim[i]=rim[i];
+        for(int i=0;i<ring_slices_;++i)rim[i]=targetsc::scale_alpha(rim[i],disc.outer);
+        for(int i=0;i<ring_slices_;++i) {
+            const int n=(i+1)%ring_slices_;
+            if(disc.sliced) {
+                // 0.14.0: this slice's own center color (and middle stop from it).
+                const DWORD own=targetsc::sliced_center(packed,disc.sectors,i,ring_slices_);
+                slice(i,n,targetsc::scale_alpha(own,disc.inner),rim[i],rim[n],
+                    targetsc::radial_mid(own,raw_rim[i],disc.mid_pos,disc.mid),targetsc::radial_mid(own,raw_rim[n],disc.mid_pos,disc.mid));
+            } else slice(i,n,center,rim[i],rim[n],mid[i],mid[n]);
+        }
+    } else if(disc.glyph!=2 && (disc.color>>24))for(int i=0;i<ring_slices_;++i) {
         const int n=(i+1)%ring_slices_;
         if(!valid[i]||!valid[n])continue;
-        const DWORD palette[]={disc.color,disc.color2,disc.color3,disc.color4};
         const DWORD color=palette[targetsc::sector_index(i,ring_slices_,disc.sectors)];
-        auto a=hub,b=edge[i],c=edge[n];a.color=b.color=c.color=color;triangle(a,b,c);
+        // 0.7.0 radial: Gouraud shading fades hub alpha (inner) to rim (outer).
+        const DWORD raw_center=disc.has_hub?disc.hub:color;
+        const DWORD rim_color=targetsc::scale_alpha(color,disc.outer);
+        const DWORD mid_color=targetsc::radial_mid(raw_center,color,disc.mid_pos,disc.mid);
+        slice(i,n,targetsc::scale_alpha(raw_center,disc.inner),rim_color,rim_color,mid_color,mid_color);
     }
     if(!disc.glyph || !(disc.outline>>24))return;
+    // 0.15.0 shimmer: each stroke end takes its own shimmered color.
+    auto shade=[&](targetsc::GlyphPoint p)->DWORD {
+        if(!disc.has_shimmer)return disc.outline;
+        const float w=targetsc::shimmer_weight(std::atan2(p.y,p.x),disc.shimmer_angle,disc.shimmer_width,disc.shimmer_count);
+        return static_cast<DWORD>(targetsc::shimmer_color(static_cast<std::uint32_t>(disc.outline),w,disc.shimmer_far,disc.shimmer_gain));
+    };
+    // 1-pixel stroke between two points in the disc's rotated frame (glyph
+    // units), clipped to the 0.13.0 half-plane when the disc has one.
+    auto stroke=[&](targetsc::GlyphPoint pa,targetsc::GlyphPoint pb) {
+        if(disc.has_clip&&!targetsc::half_clip(pa,pb,disc.clip_x,disc.clip_y))return;
+        DrawVertex a{},b{};
+        if(!project(Position{center.east+disc.radius*pa.x,center.north+disc.radius*pa.y,center.height},viewport,a,shade(pa))||
+           !project(Position{center.east+disc.radius*pb.x,center.north+disc.radius*pb.y,center.height},viewport,b,shade(pb)))return;
+        const float dx=b.x-a.x,dy=b.y-a.y,length=std::hypot(dx,dy);
+        if(length<.0001f)return;
+        const float nx=-dy*.5f/length,ny=dx*.5f/length;
+        auto c=a,d=b;a.x-=nx;a.y-=ny;b.x-=nx;b.y-=ny;
+        c.x+=nx;c.y+=ny;d.x+=nx;d.y+=ny;triangle(a,c,b);triangle(b,c,d);
+    };
+    auto rotated=[&](targetsc::GlyphPoint p){return targetsc::GlyphPoint{p.x*cr-p.y*sr,p.x*sr+p.y*cr};};
+    static const auto lines=targetsc::property_glyph();
+    if(disc.has_clip||disc.has_shimmer) {
+        // Half rim + half glyph, both clipped to the same half-plane; with
+        // a 0.15.0 shimmer each glyph line is cut into kShimmerPieces strokes.
+        for(int i=0;i<ring_slices_;++i) {
+            const int n=(i+1)%ring_slices_;
+            stroke({ring_cos_[i],ring_sin_[i]},{ring_cos_[n],ring_sin_[n]});
+        }
+        const int pieces=disc.has_shimmer?targetsc::kShimmerPieces:1;
+        for(auto const& line:lines) {
+            const auto a=rotated(line.a),b=rotated(line.b);
+            for(int k=0;k<pieces;++k) {
+                const float t0=static_cast<float>(k)/pieces,t1=static_cast<float>(k+1)/pieces;
+                stroke({a.x+(b.x-a.x)*t0,a.y+(b.y-a.y)*t0},{a.x+(b.x-a.x)*t1,a.y+(b.y-a.y)*t1});
+            }
+        }
+        return;
+    }
     Ring rim{disc.radius,disc.offset,0,disc.outline,1.f};emit_ring(base,rim,viewport);
     // Transparent strokes: traced diagonal star/wide cross and central square.
-    static const auto lines=targetsc::property_glyph();
     for(auto const& line:lines) {
         auto point=[&](targetsc::GlyphPoint p) {
             return Position{center.east+disc.radius*(p.x*cr-p.y*sr),
@@ -795,11 +974,64 @@ void emit_disc(Position const& base,Disc const& disc,D3DVIEWPORT8 const& viewpor
         c.x+=nx;c.y+=ny;d.x+=nx;d.y+=ny;triangle(a,c,b);triangle(b,c,d);
     }
 }
+// 0.11.0: one 1-pixel line between two 3D glyph points (glyph units, z up
+// from the glyph plane), optionally clipped to z >= 0.
+void glyph3_line(Position const& center,Glyph3 const& g,float cr,float sr,targetsc::Point3 a,targetsc::Point3 b,
+    D3DVIEWPORT8 const& viewport) {
+    if(g.clip&&!targetsc::glyph3_clip(a,b))return;
+    auto world=[&](targetsc::Point3 p) {
+        return Position{center.east+g.radius*(p.x*cr-p.y*sr),center.north+g.radius*(p.x*sr+p.y*cr),
+            center.height-g.radius*p.z};
+    };
+    DrawVertex va{},vb{};
+    if(!project(world(a),viewport,va,g.color)||!project(world(b),viewport,vb,g.color))return;
+    const float dx=vb.x-va.x,dy=vb.y-va.y,length=std::hypot(dx,dy);
+    if(length<.0001f)return;
+    const float nx=-dy*.5f/length,ny=dx*.5f/length;
+    auto c=va,d=vb;va.x-=nx;va.y-=ny;vb.x-=nx;vb.y-=ny;
+    c.x+=nx;c.y+=ny;d.x+=nx;d.y+=ny;triangle(va,c,vb);triangle(vb,c,d);
+}
+void emit_glyph3(Position const& base,Glyph3 const& g,D3DVIEWPORT8 const& viewport) {
+    if(!(g.color>>24)||g.radius<.01f)return;
+    const Position center{base.east,base.north,base.height-g.offset};
+    const float cr=std::cos(g.rotation),sr=std::sin(g.rotation);
+    static const auto lines=targetsc::property_glyph();
+    static float max_length=0,max_distance=0;
+    if(max_length<=0)for(auto const& l:lines) {
+        const float dx=l.b.x-l.a.x,dy=l.b.y-l.a.y,mx=(l.a.x+l.b.x)*.5f,my=(l.a.y+l.b.y)*.5f;
+        max_length=std::max(max_length,std::sqrt(dx*dx+dy*dy));
+        max_distance=std::max(max_distance,std::sqrt(mx*mx+my*my));
+    }
+    max_distance=std::max(max_distance,targetsc::kGlyph3KeyDistance); // 0.13.0: same stagger keys as 0.12
+    for(auto const& l:lines) {
+        targetsc::Point3 a{},b{};
+        targetsc::glyph3_segment(l,g.params,max_length,max_distance,a,b);
+        glyph3_line(center,g,cr,sr,a,b,viewport);
+    }
+    if(g.circle)for(int i=0;i<ring_slices_;++i) {
+        const int n=(i+1)%ring_slices_;
+        glyph3_line(center,g,cr,sr,targetsc::glyph3_tilt({ring_cos_[i],ring_sin_[i],0.f},g.params.tilt),
+            targetsc::glyph3_tilt({ring_cos_[n],ring_sin_[n],0.f},g.params.tilt),viewport);
+    }
+}
+// 0.12.0: one straight line in target-relative world units (z up).
+void emit_line(Position const& base,Line const& l,D3DVIEWPORT8 const& viewport) {
+    if(!(l.color>>24))return;
+    DrawVertex a{},b{};
+    if(!project(Position{base.east+l.x1,base.north+l.y1,base.height-l.z1},viewport,a,l.color)||
+       !project(Position{base.east+l.x2,base.north+l.y2,base.height-l.z2},viewport,b,l.color))return;
+    const float dx=b.x-a.x,dy=b.y-a.y,length=std::hypot(dx,dy);
+    if(length<.0001f)return;
+    const float half=std::max(.5f,l.pixels*.5f);
+    const float nx=-dy*half/length,ny=dx*half/length;
+    auto c=a,d=b;a.x-=nx;a.y-=ny;b.x-=nx;b.y-=ny;
+    c.x+=nx;c.y+=ny;d.x+=nx;d.y+=ny;triangle(a,c,b);triangle(b,c,d);
+}
 void draw_all_rings() {
     Frame f{};
     AcquireSRWLockShared(&g_frame_lock); f=g_frame; ReleaseSRWLockShared(&g_frame_lock);
     // A stopped/erroring Lua state cannot leave a permanent frozen resonance.
-    if ((!f.count && !f.disc_count) || GetTickCount()-f.tick>250 || !d3d_device_) return;
+    if ((!f.count && !f.disc_count && !f.glyph_count && !f.line_count) || GetTickCount()-f.tick>250 || !d3d_device_) return;
     Position base{};
     if (!live_position(f.index,base,nullptr)) {InterlockedIncrement(&g_tracking_failures); return;}
     auto* dev=static_cast<IDirect3DDevice8*>(d3d_device_);
@@ -831,13 +1063,37 @@ void draw_all_rings() {
     ts(0,D3DTSS_ALPHAOP,D3DTOP_SELECTARG1);ts(0,D3DTSS_ALPHAARG1,D3DTA_DIFFUSE);
     ts(1,D3DTSS_COLOROP,D3DTOP_DISABLE);ts(1,D3DTSS_ALPHAOP,D3DTOP_DISABLE);
     if(ok) {
-        g_vertex_count=0;
+        g_vertex_count=0;g_ghost_range_count=0;
+        // 0.16.0: remember each ghosted piece's vertex range.
+        auto mark=[&](unsigned start,float k){
+            if(k>0.f&&g_vertex_count>start&&g_ghost_range_count<kMaxGhostRanges)
+                g_ghost_ranges[g_ghost_range_count++]={start,g_vertex_count,k};
+        };
         // Draw larger/lower glyphs first (Lua orders them), then ring glows and
         // cores. One bounded native submission per visible frame.
-        for(int i=0;i<f.disc_count;++i)emit_disc(base,f.discs[i],viewport);
-        for(int i=0;i<f.count;++i)emit_ring(base,f.rings[i],viewport);
+        auto shifted=[&](float dx,float dy){return Position{base.east+dx,base.north+dy,base.height};};
+        for(int i=0;i<f.disc_count;++i){const unsigned st=g_vertex_count;emit_disc(shifted(f.discs[i].dx,f.discs[i].dy),f.discs[i],viewport);mark(st,f.discs[i].ghost);}
+        for(int i=0;i<f.glyph_count;++i){const unsigned st=g_vertex_count;emit_glyph3(shifted(f.glyphs[i].dx,f.glyphs[i].dy),f.glyphs[i],viewport);mark(st,f.glyphs[i].ghost);}
+        for(int i=0;i<f.count;++i){const unsigned st=g_vertex_count;emit_ring(shifted(f.rings[i].dx,f.rings[i].dy),f.rings[i],viewport);mark(st,f.rings[i].ghost);}
+        for(int i=0;i<f.line_count;++i)emit_line(base,f.lines[i],viewport);
         if(g_vertex_count && SUCCEEDED(dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST,g_vertex_count/3,g_vertices,sizeof(DrawVertex))))
             InterlockedIncrement(&g_draws);
+        // 0.16.0 ghost pass: the ghosted pieces again, only where something is
+        // in front of them (depth GREATER), at alpha x k. Same blend states.
+        if(g_ghost_range_count) {
+            unsigned count=0;
+            for(int r=0;r<g_ghost_range_count;++r) {
+                auto const& gr=g_ghost_ranges[r];
+                for(unsigned v=gr.start;v<gr.end&&count<kMaxVertices;++v) {
+                    DrawVertex x=g_vertices[v];
+                    x.color=static_cast<DWORD>(targetsc::ghost_color(static_cast<std::uint32_t>(x.color),gr.k));
+                    g_ghost_vertices[count++]=x;
+                }
+            }
+            count-=count%3;
+            if(count&&SUCCEEDED(dev->SetRenderState(D3DRS_ZFUNC,D3DCMP_GREATER)))
+                dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST,count/3,g_ghost_vertices,sizeof(DrawVertex));
+        }
     } else InterlockedIncrement(&g_state_failures);
     if(FAILED(dev->ApplyStateBlock(token)))InterlockedIncrement(&g_state_failures);
     dev->DeleteStateBlock(token);
@@ -908,11 +1164,41 @@ int __cdecl lua_ring(lua_State* L) {
     const double c2=argc>=7?g_lua.tonumber(L,7):c,c3=argc>=8?g_lua.tonumber(L,8):c,c4=argc>=9?g_lua.tonumber(L,9):c;
     const double angle=argc>=10?g_lua.tonumber(L,10):0;
     const double gap=argc>=11?g_lua.tonumber(L,11):0;
+    const double blend=argc>=12?g_lua.tonumber(L,12):0;
+    // 0.8.0: optional open-arc fade, length, curve and bright-end direction.
+    const double fade=argc>=13?g_lua.tonumber(L,13):0,length=argc>=14?g_lua.tonumber(L,14):1;
+    const double curve=argc>=15?g_lua.tonumber(L,15):1,direction=argc>=16?g_lua.tonumber(L,16):1;
+    if(!std::isfinite(fade)||fade<0||fade>1||!std::isfinite(length)||length<.1||length>1
+        ||!std::isfinite(curve)||curve<.5||curve>3||(direction!=1&&direction!=-1))return 0;
     if(!std::isfinite(gap)||gap<0||gap>60)return 0;
+    if(!std::isfinite(blend)||(blend!=0&&blend!=1))return 0;
     if(!std::isfinite(sectors)||sectors<1||sectors>4||sectors!=std::floor(sectors)||!std::isfinite(angle)||std::fabs(angle)>1000000)return 0;
     for(double color:{c2,c3,c4})if(!std::isfinite(color)||color<0||color>4294967295.0)return 0;
     g_pending.rings[g_pending.count++]={static_cast<float>(r),static_cast<float>(h),static_cast<float>(w),static_cast<DWORD>(c),static_cast<float>(pixels),
-        static_cast<int>(sectors),static_cast<DWORD>(c2),static_cast<DWORD>(c3),static_cast<DWORD>(c4),static_cast<float>(angle),static_cast<float>(gap)};
+        static_cast<int>(sectors),static_cast<DWORD>(c2),static_cast<DWORD>(c3),static_cast<DWORD>(c4),static_cast<float>(angle),static_cast<float>(gap),static_cast<int>(blend),
+        static_cast<float>(fade),static_cast<float>(length),static_cast<float>(curve),static_cast<int>(direction)};
+    g_pending.rings[g_pending.count-1].dx=g_pending.shift_e;g_pending.rings[g_pending.count-1].dy=g_pending.shift_n;
+    g_pending.rings[g_pending.count-1].ghost=g_pending.ghost_now;
+    return 0;
+}
+// 0.9.0: native.arc(radius,offset,width,lead,tail,pixels,rotation,start_deg,span_deg,
+//                   fade,length,curve,direction)
+int __cdecl lua_arc(lua_State* L) {
+    if(g_pending.count>=kMaxRings || !g_pending.index || g_lua.gettop(L)<13)return 0;
+    double v[13];for(int i=0;i<13;++i){v[i]=g_lua.tonumber(L,i+1);if(!std::isfinite(v[i]))return 0;}
+    const double r=v[0],h=v[1],w=v[2],lead=v[3],tail=v[4],px=v[5],rot=v[6],start=v[7],span=v[8];
+    const double fade=v[9],length=v[10],curve=v[11],direction=v[12];
+    if(r<.01||r>100||std::fabs(h)>1000||w<0||w>5||lead<0||lead>4294967295.0||tail<0||tail>4294967295.0
+        ||px<0||px>64||std::fabs(rot)>1000000||std::fabs(start)>3600||span<=0||span>360
+        ||fade<0||fade>1||length<.1||length>1||curve<.5||curve>3||(direction!=1&&direction!=-1))return 0;
+    constexpr double rad=3.14159265358979/180.0;
+    Ring ring{};ring.radius=static_cast<float>(r);ring.offset=static_cast<float>(h);ring.width=static_cast<float>(w);
+    ring.color=static_cast<DWORD>(lead);ring.pixels=static_cast<float>(px);ring.rotation=static_cast<float>(rot);
+    ring.fade=static_cast<float>(fade);ring.fade_length=static_cast<float>(length);ring.fade_curve=static_cast<float>(curve);
+    ring.fade_direction=static_cast<int>(direction);ring.arc=1;ring.arc_start=static_cast<float>(start*rad);
+    ring.arc_span=static_cast<float>(span*rad);ring.tail=static_cast<DWORD>(tail);
+    ring.dx=g_pending.shift_e;ring.dy=g_pending.shift_n;ring.ghost=g_pending.ghost_now;
+    g_pending.rings[g_pending.count++]=ring;
     return 0;
 }
 int __cdecl lua_disc(lua_State* L) {
@@ -923,21 +1209,115 @@ int __cdecl lua_disc(lua_State* L) {
     const int argc=g_lua.gettop(L);
     const double outline=argc>=6?g_lua.tonumber(L,6):0,sectors=argc>=7?g_lua.tonumber(L,7):1;
     const double c2=argc>=8?g_lua.tonumber(L,8):c,c3=argc>=9?g_lua.tonumber(L,9):c,c4=argc>=10?g_lua.tonumber(L,10):c;
+    const double blend=argc>=11?g_lua.tonumber(L,11):0;
+    // 0.7.0: optional center (inner) and rim (outer) fill-alpha multipliers.
+    const double inner=argc>=12?g_lua.tonumber(L,12):1,outer=argc>=13?g_lua.tonumber(L,13):1;
+    // 0.9.0: optional hub (center) color, replacing the averaged center.
+    const double hub=argc>=14?g_lua.tonumber(L,14):-1;
+    if(!std::isfinite(hub)||hub>4294967295.0||(hub<0&&hub!=-1))return 0;
+    // 0.10.0: optional middle radial stop: alpha multiplier (0..1, -1 = none)
+    // at a fraction of the radius (.05..95).
+    const double mid=argc>=15?g_lua.tonumber(L,15):-1,mid_pos=argc>=16?g_lua.tonumber(L,16):.5;
+    if(!std::isfinite(mid)||(mid!=-1&&(mid<0||mid>1))||!std::isfinite(mid_pos)||mid_pos<.05||mid_pos>.95)return 0;
     if(g<0||g>2||g!=std::floor(g)||!std::isfinite(sectors)||sectors<1||sectors>4||sectors!=std::floor(sectors))return 0;
+    if(!std::isfinite(blend)||(blend!=0&&blend!=1))return 0;
+    if(!std::isfinite(inner)||!std::isfinite(outer)||inner<0||inner>1||outer<0||outer>1)return 0;
     for(double color:{outline,c2,c3,c4})if(!std::isfinite(color)||color<0||color>4294967295.0)return 0;
     g_pending.discs[g_pending.disc_count++]={static_cast<float>(r),static_cast<float>(h),static_cast<float>(a),static_cast<DWORD>(c),static_cast<int>(g),
-        static_cast<DWORD>(outline),static_cast<int>(sectors),static_cast<DWORD>(c2),static_cast<DWORD>(c3),static_cast<DWORD>(c4)};
+        static_cast<DWORD>(outline),static_cast<int>(sectors),static_cast<DWORD>(c2),static_cast<DWORD>(c3),static_cast<DWORD>(c4),static_cast<int>(blend),
+        static_cast<float>(inner),static_cast<float>(outer),hub>=0?1:0,static_cast<DWORD>(hub>=0?hub:0),
+        mid>=0?1:0,static_cast<float>(mid>=0?mid:1),static_cast<float>(mid_pos)};
+    g_pending.discs[g_pending.disc_count-1].dx=g_pending.shift_e;g_pending.discs[g_pending.disc_count-1].dy=g_pending.shift_n;
+    g_pending.discs[g_pending.disc_count-1].ghost=g_pending.ghost_now;
+    // 0.13.0: optional arg 17 = clip angle (radians, east=0, north=pi/2):
+    // only the glyph and rim on that side of the disc center are drawn.
+    if(argc>=17) {
+        const double clip=g_lua.tonumber(L,17);
+        if(std::isfinite(clip)&&std::fabs(clip)<=1000000) {
+            Disc& d=g_pending.discs[g_pending.disc_count-1];
+            d.has_clip=1;d.clip_x=static_cast<float>(std::cos(clip));d.clip_y=static_cast<float>(std::sin(clip));
+        }
+    }
+    // 0.14.0: optional arg 18 = sliced center (0/1). Pass arg 17 outside
+    // +-1e6 (e.g. 1e9) for no clip.
+    if(argc>=18) {
+        const double sliced=g_lua.tonumber(L,18);
+        if(sliced==1)g_pending.discs[g_pending.disc_count-1].sliced=1;
+    }
+    // 0.15.0: optional args 19-23 = glyph shimmer angle (radians, world;
+    // outside +-1e6 = none), half-width (radians, 0..pi), far-side alpha
+    // multiplier (0..1), gain (0..1), count (1..4). At most kMaxShimmerDiscs
+    // discs per frame shimmer; later ones draw plain.
+    if(argc>=23) {
+        const double angle=g_lua.tonumber(L,19),width=g_lua.tonumber(L,20),rest=g_lua.tonumber(L,21),
+            gain=g_lua.tonumber(L,22),count=g_lua.tonumber(L,23);
+        if(std::isfinite(angle)&&std::fabs(angle)<=1000000&&std::isfinite(width)&&width>=0&&width<=3.15&&
+           std::isfinite(rest)&&rest>=0&&rest<=1&&std::isfinite(gain)&&gain>=0&&gain<=1&&
+           std::isfinite(count)&&count>=1&&count<=4&&g_pending.shimmer_count<kMaxShimmerDiscs) {
+            Disc& d=g_pending.discs[g_pending.disc_count-1];
+            d.has_shimmer=1;d.shimmer_angle=static_cast<float>(angle);d.shimmer_width=static_cast<float>(width);
+            d.shimmer_far=static_cast<float>(rest);d.shimmer_gain=static_cast<float>(gain);d.shimmer_count=static_cast<int>(count);
+            ++g_pending.shimmer_count;
+        }
+    }
+    return 0;
+}
+// 0.11.0 native.glyph(radius,height,rotation,color,tilt,stand,lift,sink,pull,
+// stagger,order,clip,circle): a 3D property glyph for the Umbra endings.
+int __cdecl lua_glyph(lua_State* L) {
+    if(!g_pending.index||g_pending.glyph_count>=kMaxGlyphs3||g_lua.gettop(L)<13)return 0;
+    double v[13];for(int i=0;i<13;++i){v[i]=g_lua.tonumber(L,i+1);if(!std::isfinite(v[i]))return 0;}
+    if(v[0]<.01||v[0]>100||std::fabs(v[1])>1000||std::fabs(v[2])>1000000||v[3]<0||v[3]>4294967295.0
+        ||std::fabs(v[4])>7||v[5]<0||v[5]>1||v[6]<0||v[6]>4||v[7]<0||v[7]>1||v[8]<0||v[8]>1||v[9]<0||v[9]>1
+        ||(v[10]!=0&&v[10]!=1&&v[10]!=2)||(v[11]!=0&&v[11]!=1)||(v[12]!=0&&v[12]!=1))return 0;
+    Glyph3 g{};g.radius=static_cast<float>(v[0]);g.offset=static_cast<float>(v[1]);g.rotation=static_cast<float>(v[2]);
+    g.color=static_cast<DWORD>(v[3]);
+    g.params.tilt=static_cast<float>(v[4]);g.params.stand=static_cast<float>(v[5]);g.params.lift=static_cast<float>(v[6]);
+    g.params.sink=static_cast<float>(v[7]);g.params.pull=static_cast<float>(v[8]);g.params.stagger=static_cast<float>(v[9]);
+    g.params.order=static_cast<int>(v[10]);g.clip=static_cast<int>(v[11]);g.circle=static_cast<int>(v[12]);
+    g.dx=g_pending.shift_e;g.dy=g_pending.shift_n;g.ghost=g_pending.ghost_now;
+    g_pending.glyphs[g_pending.glyph_count++]=g;
+    return 0;
+}
+// 0.12.0 native.shift(east,north): sideways offset (world units) stamped on
+// every ring/arc/disc/glyph added after it this frame; begin resets it.
+int __cdecl lua_shift(lua_State* L) {
+    if(g_lua.gettop(L)<2)return 0;
+    const double e=g_lua.tonumber(L,1),n=g_lua.tonumber(L,2);
+    if(!std::isfinite(e)||!std::isfinite(n)||std::fabs(e)>100||std::fabs(n)>100)return 0;
+    g_pending.shift_e=static_cast<float>(e);g_pending.shift_n=static_cast<float>(n);
+    return 0;
+}
+// 0.16.0 native.ghost(k): rings, arcs, discs and glyphs added after it are
+// also drawn where hidden (depth GREATER) at alpha x k; 0 = off.
+int __cdecl lua_ghost(lua_State* L) {
+    if(g_lua.gettop(L)<1)return 0;
+    const double k=g_lua.tonumber(L,1);
+    if(!std::isfinite(k)||k<0||k>1)return 0;
+    g_pending.ghost_now=static_cast<float>(k);
+    return 0;
+}
+// 0.12.0 native.line(x1,y1,z1,x2,y2,z2,color,pixels): target-relative, z up.
+int __cdecl lua_line(lua_State* L) {
+    if(!g_pending.index||g_pending.line_count>=kMaxLines||g_lua.gettop(L)<7)return 0;
+    double v[8];for(int i=0;i<8;++i){v[i]=i<g_lua.gettop(L)?g_lua.tonumber(L,i+1):1;if(!std::isfinite(v[i]))return 0;}
+    for(int i=0;i<6;++i)if(std::fabs(v[i])>100)return 0;
+    if(v[6]<0||v[6]>4294967295.0||v[7]<0||v[7]>64)return 0;
+    Line l{};l.x1=static_cast<float>(v[0]);l.y1=static_cast<float>(v[1]);l.z1=static_cast<float>(v[2]);
+    l.x2=static_cast<float>(v[3]);l.y2=static_cast<float>(v[4]);l.z2=static_cast<float>(v[5]);
+    l.color=static_cast<DWORD>(v[6]);l.pixels=static_cast<float>(v[7]);
+    g_pending.lines[g_pending.line_count++]=l;
     return 0;
 }
 int __cdecl lua_commit(lua_State*) {
     g_pending.tick=GetTickCount();
     AcquireSRWLockExclusive(&g_frame_lock);g_frame=g_pending;ReleaseSRWLockExclusive(&g_frame_lock);return 0;
 }
-int __cdecl lua_version(lua_State* L){g_lua.pushstring(L,"0.5.0");return 1;}
+int __cdecl lua_version(lua_State* L){g_lua.pushstring(L,"0.16.0");return 1;}
 int __cdecl lua_status(lua_State* L) {
     char bus[224]{},report[768]{};scenehook_describe(g_bus,g_bus_slot,bus,sizeof(bus));
     Frame f{};AcquireSRWLockShared(&g_frame_lock);f=g_frame;ReleaseSRWLockShared(&g_frame_lock);
-    std::snprintf(report,sizeof(report),"TargetSC 0.5.0 %s; glyph=traced; frames=%ld draws=%ld device=%s entity_array=%s tracking_failures=%ld state_failures=%ld rings=%d discs=%d entity=%lu/index=%lu | %s",
+    std::snprintf(report,sizeof(report),"TargetSC 0.16.0 %s; glyph=traced; frames=%ld draws=%ld device=%s entity_array=%s tracking_failures=%ld state_failures=%ld rings=%d discs=%d entity=%lu/index=%lu | %s",
         g_status,g_frames,g_draws,d3d_device_?"ready":"pending",g_entity_array?"ready":"pending",
         g_tracking_failures,g_state_failures,f.count,f.disc_count,static_cast<unsigned long>(f.id),static_cast<unsigned long>(f.index),bus);
     g_lua.pushstring(L,report);return 1;
@@ -980,10 +1360,10 @@ bool bind_lua() {
 } // namespace
 extern "C" __declspec(dllexport) int __cdecl luaopen__TargetSC(lua_State* L) {
     if(!bind_lua())return 0;
-    build_tables();clear_frame();g_lua.createtable(L,0,9);
+    build_tables();clear_frame();g_lua.createtable(L,0,13);
     struct Entry {char const* name;lua_CFunction fn;};
     const Entry entries[]={{"start",lua_start},{"stop",lua_stop},{"clear",lua_clear},{"begin",lua_begin},
-        {"ring",lua_ring},{"disc",lua_disc},{"commit",lua_commit},{"status",lua_status},{"version",lua_version}};
+        {"ring",lua_ring},{"arc",lua_arc},{"disc",lua_disc},{"glyph",lua_glyph},{"shift",lua_shift},{"line",lua_line},{"commit",lua_commit},{"ghost",lua_ghost},{"status",lua_status},{"version",lua_version}};
     for(auto const& e:entries){g_lua.pushcclosure(L,e.fn,0);g_lua.setfield(L,-2,e.name);}
     return 1;
 }

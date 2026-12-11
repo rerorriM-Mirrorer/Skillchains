@@ -1,5 +1,6 @@
 -- Request-level motion/geometry regressions. Pure Lua; no DLL or game rendering.
 package.path='./TargetSC/?.lua;./?.lua;'..package.path
+require('tests.pin_classic') -- Test7.29: Test7.28 defaults
 local R=require('resonance')
 local Motion=require('resonance_motion')
 local Preview=require('resonance_preview')
@@ -128,7 +129,9 @@ for _,property in ipairs({'Fusion','Fragmentation','Distortion','Gravitation'})d
    local pair=cores(current,part);assert(#pair==2 and #pair[1].colors==2 and #pair[2].colors==2)
    assert(pair[1].colors[1]==pair[2].colors[2]and pair[1].colors[2]==pair[2].colors[1])
    assert(pair[1].gap==0 and pair[2].gap==0 and pair[1].rotation==pair[2].rotation)
-   assert(pair[1].offset<pair[2].offset)
+   -- Test7.6: split (default) starts the pair on one height on frame 1.
+   -- Test7.14: rings converge merges the pair as the sky lands (109.2 is in the last stretch).
+   assert(pair[1].offset<pair[2].offset or ((at==100 or at==109.2)and pair[1].offset<=pair[2].offset))
   end
  end
  -- Opener toggles cannot alter a completed chain or its discs.

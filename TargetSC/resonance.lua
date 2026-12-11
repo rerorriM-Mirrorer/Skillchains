@@ -3,6 +3,9 @@ local M={}
 local motion=require('resonance_motion')
 local burst_effect=require('resonance_burst')
 M.defaults=motion.defaults
+M.killala=motion.killala
+M.cioara=motion.cioara
+M.base=motion.base
 M.phase=motion.phase
 local min,max,exp,sin,pi=math.min,math.max,math.exp,math.sin,math.pi
 local function clamp(x,a,b) return max(a,min(b,x)) end
@@ -23,10 +26,50 @@ function M.element(name)
     for element in pairs(E)do if element:lower()==(name or ''):lower()then return element end end
 end
 function M.element_color(name)return E[name]end
+-- Test7.13 color pass: named Earth choices (see `earth_color` in the motion
+-- defaults). The color table is changed in place, so rings, discs, bursts and
+-- running previews that already hold it pick the new color up at once.
+M.earth_colors={classic={176,114,48},gold={230,190,70},scission={255,165,0},crystal={216,146,64}}
+function M.parse_color(value)
+    value=tostring(value or ''):lower()
+    local named=M.earth_colors[value]
+    if named then return {named[1],named[2],named[3]},value end
+    local r,g,b=value:match('^%s*(%d+)[%s,]+(%d+)[%s,]+(%d+)%s*$')
+    r,g,b=tonumber(r),tonumber(g),tonumber(b)
+    if r and r<=255 and g<=255 and b<=255 then return {r,g,b},('%d,%d,%d'):format(r,g,b)end
+end
+-- Test7.16: Dark bursts/kills draw from their own table so the void look
+-- (black Dark element) still shows them in the violet glow.
+local BURST_DARK={25,14,52}
+function M.burst_color(name)
+    if name=='Dark'or name=='Darkness'then return BURST_DARK end
+    return E[name]
+end
+local applied_earth,applied_dark
+local function set(t,rgb)t[1],t[2],t[3]=rgb[1],rgb[2],rgb[3]end
+function M.apply_colors(opts)
+    local want=opts and opts.earth_color or 'classic'
+    if want~=applied_earth then
+        set(E.Earth,M.parse_color(want)or M.earth_colors.classic)
+        applied_earth=want
+    end
+    local look=opts and opts.dark_look or 'classic'
+    local key=look..'|'..tostring(opts and opts.dark_glow or 'elemental')..'|'..
+        tostring(opts and opts.dark_glow_mb)..'|'..tostring(opts and opts.dark_glow_burst)
+    if key~=applied_dark then
+        local void=look=='void'
+        set(E.Dark,void and {0,0,0}or {25,14,52});set(E.Darkness,void and {0,0,0}or {25,14,52})
+        set(BURST_DARK,void and motion.dark_glow_color(opts,'burst')or {25,14,52}) -- Test7.17
+        applied_dark=key
+    end
+end
 function M.level(name) return levels[name] or 1 end
 function M.elements(name) return P[name] or ((name=='Light' or name=='Radiance') and {'Fire','Wind','Lightning','Light'} or {'Earth','Ice','Water','Dark'}) end
 local function palette(s)
     local dark=s.properties[1]=='Darkness' or s.properties[1]=='Umbra'
+    -- Test7.14: an aeonic opener (e.g. Requiescat with Sequence: Gravitation,
+    -- Scission, Darkness) is level 3 by its Darkness, not its first property.
+    for _,p in ipairs(s.properties)do if p=='Darkness'or p=='Umbra'then dark=true end end
     if s.level==4 then
         return dark and {{5,3,14},{25,9,46},{49,18,78},{88,48,118}} or
             {{255,255,255},{255,252,228},{255,231,155},{237,193,91}}
@@ -48,6 +91,20 @@ end
 function M.argb(c,alpha)
     return math.floor(clamp(alpha,0,1)*255+.5)*16777216+math.floor(c[1]+.5)*65536+
         math.floor(c[2]+.5)*256+math.floor(c[3]+.5)
+end
+-- Multiply only the alpha byte of a packed ARGB color (radial fallback).
+function M.scale_alpha(c,k)
+    local alpha=math.floor(c/16777216)
+    return math.floor(alpha*clamp(k,0,1)+.5)*16777216+c%16777216
+end
+-- Average two packed ARGB colors channel by channel (gradient fallback).
+function M.mix_argb(a,b)
+    local out,scale=0,1
+    for _=1,4 do
+        out=out+math.floor(((a%256)+(b%256))/2+.5)*scale
+        a,b,scale=math.floor(a/256),math.floor(b/256),scale*256
+    end
+    return out
 end
 function M.dimensions(mob,opts)
     local size=tonumber(mob.model_size) or 0
@@ -113,16 +170,18 @@ local function draw_state(out,s,now,radius,height,opts)
     end
 end
 function M.new()
-    local self={states={},bursts={},awakening_glyphs={},connected=false,session=nil,sequence=0,events=0,
+    local self={states={},bursts={},awakening_glyphs={},kills={},connected=false,session=nil,sequence=0,events=0,
         gaps=0,rejected=0,clock_warning=0,unknown_bursts=0,synced=false}
-    function self:clear() self.states={} self.bursts={} self.awakening_glyphs={} end
+    function self:clear() self.states={} self.bursts={} self.awakening_glyphs={} self.kills={} end
     function self:opening_glyph(state)
         local glyph=self.awakening_glyphs[state.id]
         if not glyph or (state.step==1 and glyph.created~=state.created)then
-            glyph={created=state.created,open=state.sc_open,rotation=0,glyph=2,opacity=0,
+            glyph={created=state.created,open=state.sc_open,close=state.sc_close,rotation=0,glyph=2,opacity=0,
                 shape='property-glyph',radius=0,offset=0,opener_seen=state.step==1}
             self.awakening_glyphs[state.id]=glyph
         end
+        -- The opener's own window end, refreshed while it is still the opener.
+        if state.step==1 and glyph.created==state.created then glyph.close=state.sc_close end
         return glyph
     end
     function self:receive(args,now)
@@ -172,10 +231,17 @@ function M.new()
             local state=self.states[id]
             if state and not state.source_expired and state.mb_close>stamp then
                 local bursts=self.bursts[id] or {}
-                bursts[#bursts+1]={at=stamp,color=E[element]}
+                bursts[#bursts+1]={at=stamp,color=M.burst_color(element),element=element} -- Test7.19: element kept for mb pure
                 if #bursts>4 then table.remove(bursts,1) end
                 self.bursts[id]=bursts
             end
+        elseif kind=='kill' then
+            -- TargetSC 0.18: the target was defeated by an SC weapon skill or
+            -- an MB itself (Skillchains decides); the frame plays the kill.
+            local id,how,element=tonumber(args[6]),args[7],args[8]
+            if not id or (how~='sc'and how~='mb')then return false,'invalid kill' end
+            self.kills[id]={kind=how,element=E[element]and element or nil,color=M.burst_color(element),at=stamp,
+                actor=tonumber(args[9])}
         elseif kind=='expire' then
             local id=tonumber(args[6])
             if id then
@@ -201,7 +267,12 @@ function M.new()
         local boundary=s.closed and s.sc_open or s.sc_close
         local tail=0
         for _,burst in ipairs(self.bursts[id]or {})do tail=max(tail,burst.at+burst_effect.duration(opts))end
-        local expires=s.source_expired and tail or max(boundary+fade,s.mb_close,tail)
+        -- Test6.6: a converge ending fades out just after the MB deadline.
+        local mb_end=s.mb_close
+        if (opts.mb_ending_style or motion.defaults.mb_ending_style)=='converge'then
+            mb_end=mb_end+(opts.mb_ending_fade or motion.defaults.mb_ending_fade)
+        end
+        local expires=s.source_expired and tail or max(boundary+fade,mb_end,tail)
         if now>expires then
             local glyph=self.awakening_glyphs[id]
             if glyph then glyph.opacity=0 end
@@ -210,7 +281,9 @@ function M.new()
         end
         if (opts.motion or motion.defaults.motion)~='legacy' then
             if s.previous and now-s.created>=.3 then s.previous=nil end
-            return motion.frame(self,s,now,radius,height,opts,{palette=palette,argb=M.argb,level=M.level})
+            return motion.frame(self,s,now,radius,height,opts,{palette=palette,argb=M.argb,level=M.level,
+                elements=M.elements,element_color=M.element_color,native_level=M.native_level,
+                view_angle=M.view_angle})
         end
         if s.source_expired then return out end
         if s.previous and now-s.created<.12 then
